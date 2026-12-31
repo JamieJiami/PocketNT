@@ -140,6 +140,7 @@ final class Kernel {
     /** Puts the app's own Windows programs into the root, where they are missing or of another version. */
     void updatePrograms() {
         String[][] ours = {
+            {"pntnas.dll", "System32/pntnas.dll"},
             {"pntshell.exe", "System32/pntshell.exe"}, {"pntd3d.dll", "System32/pntd3d.dll"}, {"pntaudio.dll", "System32/pntaudio.dll"},
             {"pntd3d64.dll", "System32/pntd3d64.dll"}, {"pntaudio64.dll", "System32/pntaudio64.dll"},
             {"pntsxs.dll", "System32/pntsxs.dll"}, {"pntsxs64.dll", "System32/pntsxs64.dll"},
@@ -232,6 +233,10 @@ final class Kernel {
             cmd.add("--usb-drive");
             cmd.add("E=" + usbBridge.socketName());
         }
+        if (Nas.available(ctx)) {
+            cmd.add("--drive");
+            cmd.add("Y=" + Nas.root(ctx) + "=NAS (SMB)");
+        }
         cmd.add("--log");
         cmd.add(log().getAbsolutePath());
         cmd.add("-v");
@@ -243,6 +248,12 @@ final class Kernel {
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log()));
         pb.environment().put("TMPDIR", ctx.getCacheDir().getAbsolutePath());
+        if (Nas.available(ctx)) {
+            pb.environment().put("POCKETNT_NAS", Nas.root(ctx));
+            pb.environment().put("POCKETNT_NAS_CONTROL", Nas.control(ctx));
+            if (new File(root(), "Windows/SystemApps/Microsoft.UI.Xaml.CBS_8wekyb3d8bbwe/AppxManifest.xml").isFile())
+                pb.environment().put("POCKETNT_XAML", "1");
+        }
         String vkDriver = VulkanDrivers.envValue(ctx);
         if (vkDriver != null) pb.environment().put("POCKETNT_VULKAN_DRIVER", vkDriver);
         pb.environment().put("POCKETNT_SCREEN_SIZE", width + "x" + height);
@@ -358,6 +369,7 @@ final class Kernel {
     }
 
     synchronized void stop() {
+        if (Nas.available(ctx)) Nas.reset(ctx);
         if (proc == null) return;
         proc.destroy();
         try {

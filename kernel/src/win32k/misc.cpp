@@ -1030,6 +1030,23 @@ NTSYS(NtUserCreateActivationObject) {
     return 1;
 }
 NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+
+// Align an anchored popup on the single guest monitor (TPM_* alignment).
+NTSYS(NtUserCalculatePopupWindowPosition) {
+    if (c.arg(3)) return 0;  // exclusion rectangles are not supported
+    if (!c.arg(0) || !c.arg(1) || !c.arg(4)) return 0;
+    const auto anchor = gp<i32>(c.arg(0)), size = gp<i32>(c.arg(1));
+    const u32 flags = c.arg32(2);
+    const Rect area = flags & 0x10000 ? work_area() : Rect{0, 0, screen_w(), screen_h()};
+    const i32 w = size[0], h = size[1];
+    if (w < 0 || h < 0) return 0;
+    i64 x = i64(anchor[0]) - ((flags & 8) ? w : (flags & 4) ? w / 2 : 0);
+    i64 y = i64(anchor[1]) - ((flags & 32) ? h : (flags & 16) ? h / 2 : 0);
+    x = std::clamp<i64>(x, area.left, std::max(area.left, area.right - w));
+    y = std::clamp<i64>(y, area.top, std::max(area.top, area.bottom - h));
+    *gp<Rect>(c.arg(4)) = {i32(x), i32(y), i32(x + w), i32(y + h)};
+    return 1;
+}
 NTSYS(NtUserDisableThreadIme) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {
     if (!window(c.arg(0)) || !c.arg(1)) return 0;

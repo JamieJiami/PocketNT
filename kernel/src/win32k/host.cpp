@@ -117,7 +117,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed; it stays as it is until the display's g
-//   i <x> <y> <w> <h> <x> <y> <w> <h>           the caret, and the window it is in
+//   i <x> <y> <w> <h> <x> <y> <w> <h>           the caret and its field, followed by a credential flag
 //   g <1|2> <x> <y>             what a finger that moves does there: 1 scroll, 2 drag
 //   q <shape>                   the pointer (IDC_*), 0 for none
 //   c <x> <y> <buttons>         where the pointer is, in screen pixels; buttons: 1 left, 2 right, 4 middle
@@ -144,6 +144,7 @@ struct Client {
     u8* frame = nullptr;
     i32 frame_w = 0, frame_h = 0;
     Rect caret, caret_in;
+    bool credential = false;
     bool away = false;  // a view that was not drawn, since nobody saw it
     DrawnCaret drawn;
     bool closed = false, minimized = false;
@@ -659,14 +660,22 @@ void look_at(Client& c, std::vector<std::string>& out) {
         c.minimized = minimized;
     }
     Rect k, in;
-    if (!caret_position(k, &in)) {
+    Queue* fg = find_queue(foreground_thread());
+    Window* focused = fg ? window(fg->focus) : nullptr;
+    const bool credential = focused && !focused->credential_field.empty() && really_visible(focused) &&
+                            view_of(focused->top()) == c.view;
+    if (credential) {
+        in = from_client(focused, focused->credential_field);
+        k = {in.left, in.top, in.left + 1, in.bottom};
+    } else if (!caret_position(k, &in)) {
         const u8* frame = c.view ? c.frame : g_frame;
         if (!frame || !c.drawn.position(reinterpret_cast<const u32*>(frame + kFrameHeader), c.view ? c.frame_w : g_w, c.view ? c.frame_h : g_h, k, in)) k = in = Rect{};
     }
-    if (std::memcmp(&k, &c.caret, sizeof k) != 0 || std::memcmp(&in, &c.caret_in, sizeof in) != 0) {
+    if (credential != c.credential || std::memcmp(&k, &c.caret, sizeof k) != 0 || std::memcmp(&in, &c.caret_in, sizeof in) != 0) {
+        c.credential = credential;
         c.caret = k;
         c.caret_in = in;
-        out.push_back(numbers('i', {k.left, k.top, k.width(), k.height(), in.left, in.top, in.width(), in.height()}));
+        out.push_back(numbers('i', {k.left, k.top, k.width(), k.height(), in.left, in.top, in.width(), in.height(), credential ? 1 : 0}));
     }
     if (!session_has(SLOT_INPUT)) return;
     Input& now = input_state();
@@ -1089,9 +1098,12 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
             display().event_log = 2;
             run_program("r\t--no-console\t--system\tsc.exe\tstart\tEventLog", true);
         }
+        if (display().workstation == 0 && getenv("POCKETNT_NAS_CONTROL")) want_workstation();
         if (display().workstation == 1 && display().services == 3 && signalled(u"\\BaseNamedObjects\\SC_AutoStartComplete")) {
             display().workstation = 2;
             run_program("r\t--no-console\t--system\tsc.exe\tstart\tLanmanWorkstation", true);
+            if (getenv("POCKETNT_NAS_CONTROL"))
+                run_program("r\t--no-console\t--system\tsc.exe\tstart\tVaultSvc", true);
         }
         // Who had such a program before most likely starts one again, and then it is to be there for the first one.
         if (static bool looked = false; !looked && display().services == 3 && signalled(u"\\BaseNamedObjects\\SC_AutoStartComplete")) {

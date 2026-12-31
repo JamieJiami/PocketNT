@@ -177,7 +177,20 @@ final class PanelView extends View {
         if (!externalTouchpad) postInvalidateOnAnimation();
     }
 
-    void setCaret(Rect r, Rect window) {
+    private boolean credentialField;
+
+    void setCaret(Rect r, Rect window, boolean credential) {
+        if (credentialField != credential) {
+            credentialField = credential;
+            composing = "";
+            typed = null;
+            if (!credential && byItself && keyboardWanted) {
+                byItself = false;
+                showKeyboard(false);
+            } else if (keyboardWanted || composingKeys) {
+                getContext().getSystemService(InputMethodManager.class).restartInput(this);
+            }
+        }
         caret.set(r);
         caretWindow.set(window);
         invalidate();
@@ -204,7 +217,7 @@ final class PanelView extends View {
         if (typed != null) retype(s);
         composing = s;
         if (s.isEmpty()) typed = null;
-        if (externalTouchpad && externalSync != null) externalSync.onComposing(typed == null ? composing : "");
+        if (externalTouchpad && externalSync != null) externalSync.onComposing(!credentialField && typed == null ? composing : "");
         invalidate();
     }
 
@@ -260,7 +273,7 @@ final class PanelView extends View {
         if (b == null || getWidth() <= 0 || getHeight() <= 0) return;
         float scale = updateDst();
         Link.draw(canvas, b, dst, paint);
-        if (!composing.isEmpty() && typed == null) drawComposing(canvas, scale);
+        if (!credentialField && !composing.isEmpty() && typed == null) drawComposing(canvas, scale);
         if (ownPointer() && (!pointerHidden || hasPointerCapture())) drawCursor(canvas);
         tellPointer();
     }
@@ -1812,7 +1825,7 @@ final class PanelView extends View {
         Configuration c = getResources().getConfiguration();
         boolean keys = c.keyboard == Configuration.KEYBOARD_QWERTY && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
         composeKeys(keys && !externalTouchpad && !caret.isEmpty() && composes());
-        if (onlyAsked || externalTouchpad || keys) return;
+        if ((onlyAsked && !credentialField) || externalTouchpad || keys) return;
         if (caret.isEmpty()) {
             if (byItself && keyboardWanted) showKeyboard(false);
             byItself = false;
@@ -1853,6 +1866,13 @@ final class PanelView extends View {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
         out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_ACTION_NONE;
+        // Both fields share the XAML host. Never show its preedit text over
+        // the Windows password mask or offer it to personalized suggestions.
+        if (credentialField) {
+            out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            out.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        }
         return new BaseInputConnection(this, false) {
             // What the keyboard composes (pinyin, word suggestions) is drawn at the caret
             // and sent once the keyboard commits it; without a caret it is sent at once.

@@ -117,6 +117,7 @@ struct Window {
     // What DirectComposition puts over the client area, colours multiplied by alpha (dcomp.cpp).
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
+    Rect credential_field{};  // focused XAML input, client pixels
     u64 over_by = 0;  // the channel that drew it (dcomp.cpp)
     bool overlays = false;     // of a top-level window: it or a child has that
     svector<Rect> shape;       // SetWindowRgn, relative to the window; empty: a rectangle
@@ -329,7 +330,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp);
 // Answers the messages other threads sent to this one; true if there was one of a program's.
 bool receive_sent(Call& c, Queue& q);
 // Takes the next message (as PeekMessage does); with wait, only returns with one.
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m);
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client = false);
 // Timers that ran out before `after` do not end the wait.
 void wait_for_message(Queue& q, u64 max_ms = 500, u64 after = 0);
 // Waits until something comes that was not there at `seen`, the queue's ev.seq before it was looked through. For those who
