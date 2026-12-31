@@ -1033,6 +1033,9 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
         if (a.format == 113) {
             const u8* in = gp<u8>(memory + u64(y) * a.pitch);
             for (u32 x = 0; x < a.width; ++x) to[x] = colors[in[x]];
+        } else if (a.format == 65) {  // DXGI_FORMAT_A8_UNORM, XAML coverage masks
+            const u8* in = gp<u8>(memory + u64(y) * a.pitch);
+            for (u32 x = 0; x < a.width; ++x) to[x] = u32(in[x]) * 0x01010101u;
         } else if (a.format == 85) {
             const u16* in = gp<u16>(memory + u64(y) * a.pitch);
             for (u32 x = 0; x < a.width; ++x) {
@@ -1257,7 +1260,7 @@ NTSYS(NtGdiDdDDIPresent) {
     auto& a = src->what;
     // DXGI formats: B8G8R8A8, B8G8R8X8 and R8G8B8A8, each with their sRGB and typeless kin.
     bool bgra = (a.format >= 87 && a.format <= 88) || (a.format >= 90 && a.format <= 93), rgba = a.format >= 27 && a.format <= 29;
-    const bool other_bits = a.format == 10 || (a.format >= 23 && a.format <= 24) || a.format == 85 || a.format == 113;
+    const bool other_bits = a.format == 10 || (a.format >= 23 && a.format <= 24) || a.format == 65 || a.format == 85 || a.format == 113;
     if (!bgra && !rgba && !other_bits) {
         PN_INFO("[dxgk] a frame of format %u is not supported", a.format);
         return st::NOT_SUPPORTED;
