@@ -62,7 +62,7 @@ printf 'server\nshare\nuser\ndummy\n' | "$tmp/test" "$tmp/cache"
 For the offline UI regression, build the guest test and run it in PocketNT.
 
 ```sh
-zig cc -target aarch64-windows-gnu -nostdlib -Wl,--entry,start app/nas/dialog.c -o dialog.exe -lkernel32 -luser32 -lcredui -lole32
+zig cc -target aarch64-windows-gnu -Os -nostdlib -Wl,--entry,start app/nas/dialog.c -o dialog.exe -lkernel32 -luser32 -lcredui -lole32
 ```
 
 At 175% scale, cancel the first prompt and drag the second by its title bar.
