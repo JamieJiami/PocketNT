@@ -6,3 +6,4 @@ invalid and wrong type preserve output: 1
 legacy context priority: 1
 null and partial buffers rejected: 1
 destroyed context rejected: 1
+[exit 0]
