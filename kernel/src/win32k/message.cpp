@@ -1006,7 +1006,20 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
     for (auto it = q.posted.begin(); it != q.posted.end(); ++it) {
         if (!filter_ok(*it, hwnd, lo, hi)) continue;
         m = *it;
-        if (remove) q.posted.erase(it);
+        if (remove) {
+            q.posted.erase(it);
+            // A window's posted CoreMessaging notification is delivered before
+            // Get/PeekMessage returns it, with bit 31 set in the returned wParam.
+            // The receiver can recognize that marker upon DispatchMessage. A
+            // non-removing peek or a thread message does not dispatch it.
+            // Unlink first: the callback can pump again or destroy its window.
+            if (m.message == 0x60) {
+                if (Window* w = window(m.hwnd); w && w->tid == q.tid && !w->dead) {
+                    call_proc(c, w, m.message, m.wParam, m.lParam);
+                    m.wParam |= 0x80000000ull;
+                }
+            }
+        }
         return true;
     }
     if (q.quit) {

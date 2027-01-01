@@ -107,6 +107,7 @@ if command -v zig >/dev/null; then
     guest automation -lole32 -loleaut32 -luser32
     guest msgwait -luser32
     guest dispatchidle -luser32
+    guest posteddispatch -luser32
     guest signals -luser32
     guest threads -lgdi32 -luser32
     guest newapc
