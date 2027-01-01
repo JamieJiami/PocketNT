@@ -736,6 +736,37 @@ NTSYS(NtGdiDdDDICreateContext) {
     return st::SUCCESS;
 }
 NTSYS(NtGdiDdDDIDestroyContext) { return c.arg(0) && drop(*gp<u32>(c.arg(0))) ? st::SUCCESS : st::INVALID_PARAMETER; }
+// D3DKMT_{SET,GET}CONTEXTINPROCESSSCHEDULINGPRIORITY: {context, int Priority}.
+// WARP legacy contexts are dispatched by their own workers; the queued context
+// scheduler honors this relative preference when starting ready work. No global
+// GPU/OS priority or device readiness is granted by these operations.
+NTSYS(NtGdiDdDDISetContextInProcessSchedulingPriority) {
+    const u64 p = c.arg(0);
+    if (!AddressSpace::get().readable(p, 8)) return st::INVALID_PARAMETER;
+    u32 h = *gp<u32>(p);
+    const i32 priority = *gp<i32>(p + 4);
+    auto o = find(h, Object::Context);
+    if (!o || (priority != 0 && priority != 1)) {
+        PN_TRACE("[dxgk] relative context priority denied: context=%x priority=%d valid=%d", h, priority, o != nullptr);
+        return st::INVALID_PARAMETER;
+    }
+    std::lock_guard lk(g_mu);
+    o->in_process_priority = priority;
+    PN_TRACE("[dxgk] relative context priority: context=%x priority=%d queued=%d", h, priority, o->queued);
+    return st::SUCCESS;
+}
+
+NTSYS(NtGdiDdDDIGetContextInProcessSchedulingPriority) {
+    const u64 p = c.arg(0);
+    if (!AddressSpace::get().readable(p, 8) || !AddressSpace::get().writable(p + 4, 4))
+        return st::INVALID_PARAMETER;
+    auto o = find(*gp<u32>(p), Object::Context);
+    if (!o) return st::INVALID_PARAMETER;
+    std::lock_guard lk(g_mu);
+    *gp<i32>(p + 4) = o->in_process_priority;
+    return st::SUCCESS;
+}
+
 
 static std::vector<u8> bytes_at(u64 at, u32 n) { return at && n ? std::vector<u8>(gp<u8>(at), gp<u8>(at) + n) : std::vector<u8>(); }
 

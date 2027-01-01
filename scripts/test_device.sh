@@ -78,6 +78,7 @@ if command -v zig >/dev/null; then
     guest graphics -ld2d1 -ldwrite -ld3d11 -ldxgi -ldcomp -ld3dcompiler_47 -luser32 -lgdi32
     guest hardware -ldxgi -ladvapi32 -lntdll
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
+    [ -n "${X86:-}" ] || guest dxgpriority -lgdi32  # native 64-bit D3DKMT layouts
     [ -n "${X86:-}" ] || guest atomics
     guest changes
     guest keysecurity -ladvapi32 -municode
