@@ -240,6 +240,8 @@ struct Msg {
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
     bool still = false;  // not the user has moved the mouse, but the windows under it (look_under_mouse) or a program (mouse_put)
     bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
+    u64 composition_luid = 0;  // only set by actual raw input at a committed visual sink
+    float composition_transform[16]{};  // frame-time affine client-to-screen matrix
 };
 
 struct Timer {

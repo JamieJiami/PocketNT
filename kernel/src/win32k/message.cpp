@@ -10,6 +10,7 @@
 #include "../syscall.hpp"
 #include "../vm.hpp"
 #include "gpu.hpp"
+#include "dcomp.hpp"
 #include "pointer_transform.hpp"
 #include "window.hpp"
 
@@ -787,7 +788,7 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
 
 // The window of a mouse event, and what part of it: asks the windows (WM_NCHITTEST), has a
 // click activate the window, sets the cursor. False when the event goes nowhere.
-bool resolve_mouse(Call& c, Queue& q, Msg& m) {
+bool resolve_mouse(Call& c, Queue& q, Msg& m, bool allow_composition) {
     m.raw = false;
     if (m.still && (m.x != input_state().x || m.y != input_state().y)) return false;  // the mouse has moved since, and that was told
     Window* w = q.capture ? window(q.capture) : window_from_point(m.x, m.y);
@@ -818,6 +819,21 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
         return false;
     }
     u64 hit = 1;
+    auto route_composition = [&] {
+        if (!allow_composition || m.still || m.message<0x200 || m.message>0x203) return;
+        CompositionInputHit route;
+        if (!composition_input_hit(w,m.x,m.y,route)) return;
+        Window* consumer=window(route.hwnd);
+        if (!consumer || consumer->hwnd!=route.hwnd || consumer->tid!=q.tid ||
+            (captured && consumer!=w)) return;
+        m.composition_luid=route.luid;
+        std::memcpy(m.composition_transform,route.transform.m,sizeof m.composition_transform);
+        PN_INFO("[composition input] real mouse %x from %llx to %llx sink %llx at %d,%d",m.message,
+                 (unsigned long long)w->hwnd,(unsigned long long)consumer->hwnd,
+                 (unsigned long long)route.luid,m.x,m.y);
+        w=consumer;
+    };
+    if (captured) route_composition();
     if (!captured) {
         for (int guard = 0; guard < 32; ++guard) {
             hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
@@ -848,6 +864,9 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
                     ours = w->glass;
                 }
             }
+        // The ordinary HWND hit/caption has priority. Only its client
+        // input can hit an associated composition visual's own consumer.
+        if (hit==1) route_composition();
         if (down) {
             u64 h = w->hwnd;
             for (Window *k = w, *p; k->child() && (p = k->parent()) && p != desktop(); k = p) {
@@ -858,7 +877,8 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
                 if (w->dead) return false;
             }
             Window* t = w->top();
-            if (q.active != t->hwnd || foreground_thread() != q.tid) {
+            if (q.active != t->hwnd || foreground_thread() != q.tid ||
+                (m.composition_luid && q.focus != w->hwnd)) {
                 u64 r = send_message(c, w, 0x21 /*WM_MOUSEACTIVATE*/, t->hwnd, hit | (u64(m.message) << 16));
                 if (!window(h)) return false;
                 if (r == 0 || r == 1 || r == 2) activate(&c, t, true);
@@ -906,17 +926,27 @@ static u32 delivery_id(u32 msg, bool promote) {
 }
 
 bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
-    const bool promote = to_client && pointer_enabled;
+    const bool promote_thread = to_client && pointer_enabled;
     for (size_t i = 0; i < q.input.size();) {
         if (q.input[i].raw) {
             if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD) &&
-                !(promote && in_range(lo, hi, 0x245, 0x247))) {
-                ++i;
-                continue;
+                !(promote_thread && in_range(lo, hi, 0x245, 0x247))) {
+                // A window-level composition policy can also produce a pointer
+                // message for a pointer-only filter. Do not resolve unrelated
+                // raw HWND mouse input merely because a filter asks for pointers.
+                CompositionInputHit route;
+                const Msg& raw=q.input[i];
+                Window* at=q.capture?window(q.capture):window_from_point(raw.x,raw.y);
+                if (!to_client || !in_range(lo,hi,0x245,0x247) || raw.still ||
+                    raw.message<0x200 || raw.message>0x203 || !at || at->tid!=q.tid ||
+                    !composition_input_hit(at,raw.x,raw.y,route)) {
+                    ++i;
+                    continue;
+                }
             }
             Msg r = q.input[i];
             q.input.erase(q.input.begin() + static_cast<ptrdiff_t>(i));
-            if (!resolve_mouse(c, q, r)) {
+            if (!resolve_mouse(c, q, r, to_client)) {
                 i = 0;
                 continue;
             }
@@ -925,7 +955,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i), r);
         }
         Msg delivered = q.input[i];
-        delivered.message = delivery_id(delivered.message, promote);
+        delivered.message = delivery_id(delivered.message, promote_thread || (to_client && delivered.composition_luid));
         if (!filter_ok(delivered, hwnd, lo, hi)) {
             ++i;
             continue;
@@ -987,7 +1017,9 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             m.pointer_delivery = true;
             if (remove) {
                 pointer_message = m;
-                remember_pointer_transform(q.tid, m.hwnd, 1, nullptr);
+                PointerInputTransform matrix{};
+                std::memcpy(matrix.m,m.composition_transform,sizeof matrix.m);
+                remember_pointer_transform(q.tid,m.hwnd,1,m.composition_luid?&matrix:nullptr);
             }
             bool down = m.message == 0x201 || m.message == 0x203;
             unsigned flags = 0x2002 | ((m.wParam & 1) || down ? 0x14 : 0);
@@ -1013,7 +1045,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         u32 bits = ~0u;
         if (!among(0x100, 0x109)) bits &= ~1u;                         // QS_KEY
         if (!among(0x200, 0x20E) && !among(0xA0, 0xAD) &&
-            !(to_client && pointer_enabled && among(0x245, 0x247))) bits &= ~6u;  // QS_MOUSE
+            !(to_client && among(0x245, 0x247))) bits &= ~6u;  // QS_MOUSE
         if (!among(0x113, 0x118)) bits &= ~QS_TIMER;
         if (!among(0x0F, 0x0F)) bits &= ~QS_PAINT;
         looked_at(q, bits);

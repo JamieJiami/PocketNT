@@ -154,6 +154,9 @@ struct Resource {
     u32 type = 0;
     std::shared_ptr<pn::Object> object;  // the kernel object it stands for
     std::shared_ptr<InputSink> input_sink;  // retained even if the original handle or resource ID is closed
+    bool no_hit_test = false;  // independently masked flag, not paint opacity
+    enum MouseControl : u8 { MouseUnknown, MouseDisabled, MouseEnabled };
+    MouseControl mouse_control = MouseUnknown;
     std::map<u32, i64> ints;
     std::map<u32, float> floats;
     std::map<u32, std::vector<u8>> buffers;
@@ -272,6 +275,16 @@ struct Picture {
     }
 };
 
+struct InputHitBox {
+    std::weak_ptr<Resource> visual;
+    std::weak_ptr<InputSink> sink;
+    Matrix transform;
+    Box area;
+};
+struct InputHitRoot {
+    i32 width = 0, height = 0;
+    std::vector<InputHitBox> boxes;  // back-to-front, like the visual tree
+};
 struct Channel : pn::Object {
     static constexpr char kKind[] = "composition channel";
     const bool credential_prompt = upcase(process().image_path).ends_with(u"\\CREDENTIALUIBROKER.EXE");
@@ -280,6 +293,9 @@ struct Channel : pn::Object {
     std::mutex mu;
     u64 batch = 0, size = 0;
     u32 commits = 0;
+    bool has_input_attachment = false;  // set only after a verified live input association
+    bool input_pending = true;  // uncommitted resources must not route clicks
+    std::map<u64, InputHitRoot> input_hits;
     std::unordered_map<u32, Resource::Ref> resources;
     std::map<u64, Resource::Ref> roots;  // of the last commit, by window
     Resource::Ref get(u32 id) {
@@ -552,13 +568,18 @@ u32 Channel::run(u64 at, u64 end, NTSTATUS& status) {
             std::erase_if(bindings, [r = get(id)](auto& b) { return b.one == r || b.other == r; });
             resources.erase(id);
         } else if (op == 22 && g_config.build >= 26300) {
-            status = attach_input(get(id), *gp<u64>(at + 8));
+            const u64 handle = *gp<u64>(at + 8);
+            status = attach_input(get(id), handle);
             if (!nt_success(status)) break;  // the failed command counts, but later commands are not executed
+            if (handle) has_input_attachment = true;
         } else if (auto r = get(id)) {
             const bool visual = r->type == kVisual || r->type == kSprite;
             switch (op) {
             case 11:
                 r->ints[p[2]] = *gp<i64>(at + 16);
+                // Public Visual.IsHitTestVisible changes this exact flag.
+                if (visual && p[2] == 37 && p[3] == 0x10)
+                    r->no_hit_test = p[4] != 0;
                 if (r->type == kFormula && p[2] == formula::Runs) counted.push_back(r);
                 if (r->type == kFormula && p[2] == formula::Stops) std::erase(counted, r);
                 if (r->type == kTracker && ask(*r, p[2])) lead(*r);
@@ -574,6 +595,11 @@ u32 Channel::run(u64 at, u64 end, NTSTATUS& status) {
                 break;
             }
             case 15:
+                // Public SetControlledInput(Mouse) changes this observed
+                // device-specific record. Unknown values never authorize a route.
+                if ((r->type == 0x57 || r->type == 2000 + 0x57) && p[2] == 3 && p[3] == 16 && p[4] == 4)
+                    r->mouse_control = p[5] == 0xcfffffffu ? Resource::MouseEnabled :
+                        p[5] == 0 ? Resource::MouseDisabled : Resource::MouseUnknown;
                 if (r->type == kProperties && p[3] > 12) {  // {number, place, type, value}
                     r->buffers[p[4]].assign(gp<u8>(at + 28), gp<u8>(at + 16) + p[3]);
                     break;
@@ -961,6 +987,72 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
         if (k) visual(cv, *k, m, w, h, clip, opacity, depth + 1);
 }
 
+// Geometry is captured with the rendered frame, not with a speculative batch.
+// An unknown or non-axis-aligned clip/transform cannot authorize a hit.
+static bool has_input_sink(const Resource& v, int depth, u32& budget) {
+    if (!budget || depth > 64) return true;  // an excessively deep tree is not known to be input-free
+    --budget;
+    if (v.input_sink) return true;
+    for (const auto& k : v.children)
+        if (k && has_input_sink(*k, depth + 1, budget)) return true;
+    return false;
+}
+static bool affine_2d(const float (&f)[16]) {
+    return f[2]==0 && f[3]==0 && f[6]==0 && f[7]==0 && f[8]==0 && f[9]==0 &&
+           f[10]==1 && f[11]==0 && f[14]==0 && f[15]==1;
+}
+static bool finite_box(const Box& b) {
+    return std::isfinite(b.l)&&std::isfinite(b.t)&&std::isfinite(b.r)&&std::isfinite(b.b);
+}
+static bool hit_geometry(Canvas& cv, const Resource::Ref& v, const Matrix& parent,
+                         float w, float h, Box clip, InputHitRoot& out, int depth, u32& budget) {
+    if (!v || !v->whole(vis::Visible,1) || v->no_hit_test) return true;
+    if (!budget || depth > 64) return false;
+    --budget;
+    if (!has_input_sink(*v,depth,budget)) return true;
+    float size[2]{},share[2]{},offset[2]{},offset_share[2]{};
+    v->vector(vis::Size,size); v->vector(vis::SizeShare,share);
+    v->vector(vis::Offset,offset); v->vector(vis::OffsetShare,offset_share);
+    const float x=w*offset_share[0]+offset[0], y=h*offset_share[1]+offset[1];
+    w=w*share[0]+size[0]; h=h*share[1]+size[1];
+    Matrix m;
+    if (float f[16]; v->vector(vis::Matrix,f)) {
+        if (!affine_2d(f)) return false;
+        m={f[0],f[1],f[4],f[5],f[12],f[13]};
+    } else if (auto t=v->ref(vis::Transform)) {
+        if (t->type!=kTranslate && t->type!=kScale && t->type!=kRotate && t->type!=kTransform) return false;
+        if (t->type==kTransform) {
+            float f[16];
+            if (t->vector(turn::Matrix,f) && !affine_2d(f)) return false;
+        }
+        m=transform_of(*t,cv,w,h);
+    }
+    m.x+=x+cv.of(*v,vis::OffsetX); m.y+=y+cv.of(*v,vis::OffsetY); m=m.then(parent);
+    if (!std::isfinite(w)||!std::isfinite(h)||!std::isfinite(m.a)||!std::isfinite(m.d)||
+        !std::isfinite(m.x)||!std::isfinite(m.y)||m.b!=0||m.c!=0||m.a==0||m.d==0) return false;
+    if (Box b; v->vector(vis::ClipRect,b)) {
+        if (!finite_box(b)) return false;
+        clip=within(clip,moved(b,m));
+    } else if (auto r=v->ref(vis::Clip)) {
+        if (r->type!=kRectangleClip) return false;
+        const bool inset=r->whole(clip::IsInset,0);
+        b=inset?Box{}:kAll;
+        r->vector(clip::Insets,b);
+        b={cv.of(*r,clip::Left,b.l),cv.of(*r,clip::Top,b.t),
+           cv.of(*r,clip::Right,b.r),cv.of(*r,clip::Bottom,b.b)};
+        if (!finite_box(b)) return false;
+        clip=within(clip,moved(inset?Box{b.l,b.t,w-b.r,h-b.b}:b,m));
+    }
+    if (clip.empty()) return true;
+    if (v->input_sink && w>0 && h>0) {
+        Box area=within(clip,moved({0,0,w,h},m));
+        if (!area.empty()) out.boxes.push_back({v,v->input_sink,m,area});
+    }
+    for (const auto& k:v->children)
+        if (!hit_geometry(cv,k,m,w,h,clip,out,depth+1,budget)) return false;
+    return true;
+}
+
 // The inbox XAML host can emit its light brushes even when AppsUseLightTheme
 // is off. Only adapt that palette in the broker. Keep native dark visuals,
 // coloured icons and alpha masks unchanged.
@@ -988,6 +1080,7 @@ bool Channel::draw() {
     UserGuard user;  // first, as in every service that comes here
     std::lock_guard lk(mu);
     std::erase_if(shown, [&](auto& s) { return !roots.contains(s.first) || !window(s.first); });
+    input_hits.clear();
     size_t max_need = 0;
     for (auto& [hwnd, root] : roots) {
         if (!root) continue;
@@ -1020,6 +1113,15 @@ bool Channel::draw() {
         if (cx <= 0 || cy <= 0 || cx > 8192 || cy > 8192) continue;
         if (sheet.size() < size_t(cx) * size_t(cy)) sheet.resize(size_t(cx) * size_t(cy));
         Canvas cv{sheet.data(), cx, cy, display_clock()};
+        if (!input_pending && has_input_attachment && std::any_of(resources.begin(), resources.end(), [&](const auto& e) {
+                auto t=as<Target>(e.second->object);
+                return t && t->hwnd==hwnd && e.second->ref(vis::Root)==root;
+            })) {
+            InputHitRoot hr{cx,cy,{}};
+            u32 budget=65536;
+            const bool known=hit_geometry(cv,root,{},float(cx),float(cy),{0,0,float(cx),float(cy)},hr,0,budget);
+            if (known && !hr.boxes.empty()) input_hits.emplace(hwnd,std::move(hr));
+        }
         visual(cv, *root, {}, float(cx), float(cy), {0, 0, float(cx), float(cy)}, 1, 0);
         moves |= cv.moves;
         const auto [before, first] = shown.try_emplace(hwnd);
@@ -1175,6 +1277,52 @@ void redraw_soon() {
 
 }  // namespace
 
+bool composition_input_hit(Window* under_mouse, i32 x, i32 y, CompositionInputHit& out) {
+    if (!under_mouse || under_mouse->pid != current_pid()) return false;
+    std::vector<std::shared_ptr<Channel>> channels;
+    {
+        std::lock_guard lk(g_mu);
+        for (auto& c:g_channels) if (auto live=c.lock()) channels.push_back(live);
+    }
+    CompositionInputHit found{};
+    // Restrict redirection to the hit HWND's actual own target ancestry.
+    for (Window* target=under_mouse; target && target!=desktop(); target=target->parent()) {
+        if (target->pid!=current_pid() || target->tid!=under_mouse->tid || !target->visible()) break;
+        const Rect client=target->client();
+        const float px=float(x-client.left), py=float(y-client.top);
+        if (px<0||py<0||px>=client.width()||py>=client.height()) continue;
+        for (auto& ch:channels) {
+            std::lock_guard lk(ch->mu);
+            if (ch->input_pending) continue;
+            auto ri=ch->input_hits.find(target->hwnd);
+            if (ri==ch->input_hits.end()||ri->second.width!=client.width()||ri->second.height!=client.height()) continue;
+            for (auto it=ri->second.boxes.rbegin();it!=ri->second.boxes.rend();++it) {
+                if (!(px>=it->area.l&&px<it->area.r&&py>=it->area.t&&py<it->area.b)) continue;
+                auto v=it->visual.lock(); auto sink=it->sink.lock();
+                if (!v||!sink||v->input_sink!=sink||sink->visual.lock()!=v||sink->pid!=current_pid()) return false;
+                if (auto config=v->ref(0x17); config && config->mouse_control!=Resource::MouseEnabled) return false;
+                Window* consumer=window(sink->hwnd);
+                if (!consumer||consumer->hwnd!=sink->hwnd||consumer->dead||consumer->destroying||
+                    consumer->pid!=target->pid||consumer->tid!=target->tid||!enabled(consumer)) return false;
+                bool belongs=false;
+                for (Window* p=consumer;p;p=p->parent()) {
+                    if (!p->visible()||p->pid!=target->pid||p->tid!=target->tid) break;
+                    if (p==target) { belongs=true; break; }
+                }
+                if (!belongs||consumer->pointer_policy!=Window::PointerEnabled) return false;
+                if (found.hwnd&&found.luid!=sink->luid) return false;  // ambiguous across channels/targets
+                found={consumer->hwnd,sink->luid,affine_pointer_transform(
+                    it->transform.a,it->transform.b,it->transform.c,it->transform.d,
+                    it->transform.x+client.left,it->transform.y+client.top)};
+                break;
+            }
+        }
+    }
+    if (!found.hwnd) return false;
+    out=found;
+    return true;
+}
+
 std::shared_ptr<Frame> shown_frame(u64 surface) {
     auto s = object_as<Surface>(surface);
     return s ? s->get() : nullptr;
@@ -1255,6 +1403,8 @@ NTSYS(NtDCompositionDestroyChannel) {
     {
         std::lock_guard lk(ch->mu);
         ch->roots.clear();
+        ch->input_hits.clear();
+        ch->input_pending = true;
         ch->counted.clear();
         ch->bindings.clear();
         ch->resources.clear();
@@ -1268,6 +1418,8 @@ NTSYS(NtDCompositionProcessChannelBatchBuffer) {
     auto ch = object_as<Channel>(c.arg(0));
     if (!ch) return st::INVALID_HANDLE;
     std::lock_guard lk(ch->mu);
+    ch->input_pending = true;
+    ch->input_hits.clear();
     NTSTATUS status = st::SUCCESS;
     u32 n = ch->run(ch->batch, ch->batch + std::min<u64>(c.arg32(1), ch->size), status);
     if (c.arg(2)) *gp<u32>(c.arg(2)) = n;
@@ -1308,6 +1460,8 @@ NTSYS(NtDCompositionCommitChannel) {
     {
         std::lock_guard lk(ch->mu);
         ++ch->commits;
+        ch->input_pending = false;
+        ch->input_hits.clear();
         for (auto& [id, r] : ch->resources)
             if (auto t = as<Target>(r->object)) ch->roots[t->hwnd] = r->ref(vis::Root);
         if (c.arg(1)) *gp<u32>(c.arg(1)) = ch->commits;

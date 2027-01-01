@@ -8,9 +8,18 @@
 #include "../nt.hpp"
 #include "../object.hpp"
 #include "gdi.hpp"
+#include "pointer_transform.hpp"
 #include "refresh.hpp"
 
 namespace pn::win32k {
+
+struct Window;
+struct CompositionInputHit {
+    u64 hwnd = 0, luid = 0;
+    PointerInputTransform transform{};
+};
+// Only route to a live, explicitly opted-in consumer of a drawn visual.
+bool composition_input_hit(Window* under_mouse, i32 x, i32 y, CompositionInputHit& out);
 
 // Which picture of a composition surface something is: of which surface, the how manieth there, and its size. Surface 0: any.
 struct Stamp {
