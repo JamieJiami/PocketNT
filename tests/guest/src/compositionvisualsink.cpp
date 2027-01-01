@@ -124,4 +124,3 @@ int main() {
     CloseHandle(copy);
     return attach&&exclusive&&rights&&graph&&destroy&&stop&&closed_window?0:3;
 }
-
