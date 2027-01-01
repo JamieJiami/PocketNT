@@ -218,6 +218,7 @@ if command -v zig >/dev/null; then
     guest pieces
     guest unanswered -lrpcrt4
     guest pointers -luser32
+    guest pointertransform -luser32
     guest pointermove -luser32
     [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
     [ -n "${X86:-}" ] || guest compositionvisualsink -luser32  # native 26300 visual attachment batch
