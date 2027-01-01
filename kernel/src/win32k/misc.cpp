@@ -1058,7 +1058,17 @@ NTSYS(NtUserCreateActivationObject) {
     if (c.arg(2)) *gp<u64>(c.arg(2)) = process | next++;
     return 1;
 }
-NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+NTSYS(NtUserEnableMouseInPointerForWindow) {
+    auto fail = [&](u32 error) -> u64 { set_last_error(c, error); return 0; };
+    Window* w = window(c.arg(0));
+    if (!w || w->hwnd != c.arg(0) || w->dead || w->destroying) return fail(1400);
+    if (w->pid != current_pid()) return fail(5);
+    if (c.arg32(1) > 1) return fail(87);
+    auto policy = c.arg32(1) ? Window::PointerEnabled : Window::PointerDisabled;
+    if (w->pointer_policy != Window::PointerUnset && w->pointer_policy != policy) return fail(5);
+    w->pointer_policy = policy;
+    return 1;
+}
 
 // Anchor and size are already in the guest's screen coordinates, including its DPI.
 NTSYS(NtUserCalculatePopupWindowPosition) {

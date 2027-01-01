@@ -85,6 +85,10 @@ struct Window {
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     u32 previous_dpi = 0;  // before the first scale change still waiting for this thread
+    // Mouse-in-pointer registration is a window-lifetime contract. Once
+    // explicitly registered, a window cannot switch to the opposite policy.
+    enum PointerPolicy : u8 { PointerUnset, PointerDisabled, PointerEnabled };
+    PointerPolicy pointer_policy = PointerUnset;
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool frame_ours = true;    // WM_NCPAINT came to us; otherwise uxtheme draws the frame, but for the scroll bars
     bool nc_active = false;    // the caption shows the window as active
@@ -235,6 +239,7 @@ struct Msg {
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
     bool still = false;  // not the user has moved the mouse, but the windows under it (look_under_mouse) or a program (mouse_put)
+    bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
 };
 
 struct Timer {
