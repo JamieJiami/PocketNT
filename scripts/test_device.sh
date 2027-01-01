@@ -30,7 +30,7 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in tests/guest/*.cmd; do
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
-        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == dxgpriority || $n == compositionsink || $n == compositionvisualsink || $n == compositionpointerroute ) ]] && continue  # these know 64-bit processors and structures only
+        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == dxgpriority || $n == compositionsink || $n == compositionvisualsink || $n == compositionpointerroute || $n == pointerqpc ) ]] && continue  # these know 64-bit processors and structures only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -220,6 +220,7 @@ if command -v zig >/dev/null; then
     guest pointers -luser32
     guest pointertransform -luser32
     guest pointerwindow -luser32
+    [ -n "${X86:-}" ] || guest pointerqpc -luser32  # genuine pointer info uses the tested 64-bit layout
     guest pointermove -luser32
     [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
     [ -n "${X86:-}" ] || guest compositionvisualsink -luser32  # native 26300 visual attachment batch
