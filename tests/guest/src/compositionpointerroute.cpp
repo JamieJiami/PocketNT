@@ -96,6 +96,39 @@ static bool click(HWND target,int x,int y,int ox,int oy) {
     if(!pass)printf("diagnostic down=%d up=%d ordinary=%d samples=%d transforms=%d\n",downs,ups,ordinary,samples,matrices);
     return pass;
 }
+// Resolve a genuine queued press with PM_NOREMOVE, detach before removal,
+// and prove that the already-resolved input does not become a stale frame.
+// All operations take place inside the isolated Android guest.
+static bool detach_while_peeked(Channel& ch, HANDLE ha) {
+    expected=a;screen_click={50,50};ClientToScreen(host,&screen_click);
+    if(!SetCursorPos(screen_click.x,screen_click.y)||WindowFromPoint(screen_click)!=host)return false;
+    pump();
+    downs=ups=ordinary=0;samples=matrices=true;
+    INPUT in[2]{};in[0].type=in[1].type=INPUT_MOUSE;
+    in[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;in[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    if(SendInput(2,in,sizeof(INPUT))!=2)return false;
+    MSG peek{};
+    DWORD start=GetTickCount();
+    while(!PeekMessageW(&peek,a,WM_POINTERDOWN,WM_POINTERDOWN,PM_NOREMOVE)) {
+        if(GetTickCount()-start>=1000)return false;
+        Sleep(1);
+    }
+    if(peek.hwnd!=a||peek.message!=WM_POINTERDOWN||downs||ups)return false;
+    if(!ch.attach(2,nullptr)||!ch.publish())return false;
+    MSG removed{};
+    bool stale_available=PeekMessageW(&removed,a,WM_POINTERDOWN,WM_POINTERUP,PM_REMOVE)!=FALSE;
+    if(stale_available)DispatchMessageW(&removed);
+    pump();
+    POINTER_INFO pi{};
+    SetLastError(0);
+    bool no_sample=!GetPointerInfo(GET_POINTERID_WPARAM(peek.wParam),&pi) &&
+        GetLastError()==ERROR_INVALID_PARAMETER;
+    bool safe=!stale_available && !downs && !ups && no_sample;
+    // Another live association can work afterwards; the original input was
+    // discarded, not kept for delivery after rebinding.
+    bool restored=ch.attach(2,ha)&&ch.publish()&&click(a,50,50,20,20);
+    return safe&&restored;
+}
 int main(){
     HMODULE mod=LoadLibraryW(L"win32u.dll");
 #define GET(v,api) v=reinterpret_cast<decltype(v)>(GetProcAddress(mod,api));if(!v)return 1
@@ -128,6 +161,8 @@ int main(){
     printf("two committed visual consumers: %d\n",first);
     bool outside=click(nullptr,290,115,0,0);
     printf("outside remains ordinary HWND input: %d\n",outside);
+    bool stale_peek=detach_while_peeked(ch,ha);
+    printf("peeked input rejected after detach: %d\n",stale_peek);
     bool hidden=ch.visible(2,false)&&ch.publish()&&click(nullptr,50,50,0,0)&&click(b,170,50,140,20);
     printf("hit test disabled affects only bound visual: %d\n",hidden);
     bool detach=ch.attach(3,nullptr)&&ch.publish()&&click(nullptr,170,50,0,0);
@@ -136,5 +171,5 @@ int main(){
     bool stale=ch.visible(2,true)&&ch.publish()&&click(nullptr,50,50,0,0);
     printf("destroyed sink HWND rejected: %d\n",stale);
     CloseHandle(ha);CloseHandle(hb);DestroyWindow(host);
-    return first&&outside&&hidden&&detach&&stale?0:5;
+    return first&&outside&&stale_peek&&hidden&&detach&&stale?0:5;
 }
