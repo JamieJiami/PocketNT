@@ -30,7 +30,7 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in tests/guest/*.cmd; do
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
-        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == compositionsink ) ]] && continue  # these know 64-bit processors and structures only
+        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == dxgpriority || $n == compositionsink || $n == compositionvisualsink || $n == compositionpointerroute ) ]] && continue  # these know 64-bit processors and structures only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -223,6 +223,7 @@ if command -v zig >/dev/null; then
     guest pointermove -luser32
     [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
     [ -n "${X86:-}" ] || guest compositionvisualsink -luser32  # native 26300 visual attachment batch
+    [ -n "${X86:-}" ] || guest compositionpointerroute -luser32  # isolated 64-bit guest input routing, build 26300
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32
     guest datagrams -lws2_32
