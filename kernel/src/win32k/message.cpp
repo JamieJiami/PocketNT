@@ -828,9 +828,6 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m, bool allow_composition) {
             (captured && consumer!=w)) return;
         m.composition_luid=route.luid;
         std::memcpy(m.composition_transform,route.transform.m,sizeof m.composition_transform);
-        PN_INFO("[composition input] real mouse %x from %llx to %llx sink %llx at %d,%d",m.message,
-                 (unsigned long long)w->hwnd,(unsigned long long)consumer->hwnd,
-                 (unsigned long long)route.luid,m.x,m.y);
         w=consumer;
     };
     if (captured) route_composition();
