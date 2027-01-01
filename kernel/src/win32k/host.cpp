@@ -71,6 +71,8 @@
 #include "gpu.hpp"
 #include "window.hpp"
 
+#include "windowregion.hpp"
+
 namespace pn::win32k {
 
 Display& display() { return shared_state<Display>(SLOT_DISPLAY); }
@@ -430,9 +432,8 @@ bool shells_own(Window* w) {
 
 // Whether the window has children with pictures of their own (Window::layer).
 bool has_layers(Window* w) {
-    if (w->exstyle() & 0x200000)
-        for (Window* k = w->first_child(); k; k = k->next())
-            if (k->layer() && k->visible()) return true;
+    for (Window* k = w->first_child(); k; k = k->next())
+        if (k->layer() && k->visible()) return true;
     return false;
 }
 
@@ -495,37 +496,41 @@ void blend_window(Window* w, const Rect& r0) {
     }
 }
 
-// What DirectComposition shows on top of a window and the windows in it.
-void lay_over(Window* w, const Rect& r0) {
-    Rect r = intersect(r0, w->client());
-    if (r.empty() || !w->visible()) return;
-    const Rect at = w->client();
-    if (w->over)
-        for (i32 y = r.top; y < std::min(r.bottom, at.top + w->over_h); ++y) {
-            const u32* from = w->over + size_t(y - at.top) * w->over_w + (r.left - at.left);
-            over_row(frame_pixels() + size_t(y) * g_to.w + r.left, from, std::min(r.right, at.left + w->over_w) - r.left);
+// The caller has clipped this fragment to the window region. Draw a layered child's
+// redirected bitmap at its actual z position, then its visuals and those of its children.
+void lay_over_rect(Window* w, const Rect& part) {
+    if (w->layer()) {
+        if (!(w->layered & 8) && !shells_own(w)) return;
+        if (w->surf) blend_window(w, part);
+    }
+    const Rect at = w->client(), r = intersect(part, at);
+    if (r.empty()) return;
+    if (w->over) {
+        const Rect from = intersect(r, Rect{at.left, at.top, at.left + w->over_w, at.top + w->over_h});
+        if (!from.empty()) for (i32 y = from.top; y < from.bottom; ++y) {
+            const u32* src = w->over + size_t(y - at.top) * w->over_w + (from.left - at.left);
+            over_row(frame_pixels() + size_t(y) * g_to.w + from.left, src, from.width());
         }
-    std::vector<Window*> kids;
-    for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
-    for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r);
+    }
+    if (!w->first_child()) return;
+    // Ordinary GDI siblings already share their parent's bitmap. Independent visuals
+    // and layers below them must not replace their pixels; a hole is not an occluder.
+    Rects left{r};
+    struct Piece { Window* w; Rect r; };
+    std::vector<Piece> kids;
+    for (Window* k = w->first_child(); k && !left.empty(); k = k->next()) {
+        if (!k->visible() || k->destroying) continue;
+        if (shells_own(k) && k->cls && str(k->cls->name) == u"WorkerW") continue;
+        for (const Rect& free : left)
+            in_window_region(k, free, [&](const Rect& q) { kids.push_back({k, q}); });
+        if (!k->layer() && !k->no_bitmap() && !(k->exstyle() & WS_EX_TRANSPARENT))
+            in_window_region(k, r, [&](const Rect& q) { subtract(left, q); });
+    }
+    for (size_t i = kids.size(); i-- > 0;) lay_over_rect(kids[i].w, kids[i].r);
 }
 
-// A window without a bitmap of its own that has layers: from the lowest child to the highest, each with its picture and its visuals.
-void show_layers(Window* w, const Rect& r0) {
-    const Rect r = intersect(r0, w->client());
-    std::vector<Window*> kids;
-    for (Window* k = w->first_child(); k; k = k->next())
-        if (k->visible() && !k->destroying) kids.push_back(k);
-    for (size_t i = kids.size(); i-- > 0;) {
-        Window* k = kids[i];
-        // The shell's own layer for the wallpaper is black: ours is below all windows, and shows through.
-        if (shells_own(k) && k->cls && str(k->cls->name) == u"WorkerW") continue;
-        if (k->layer()) {
-            if (!(k->layered & 8) && !shells_own(k)) continue;  // not told how to look yet
-            if (k->surf) blend_window(k, r);
-        }
-        lay_over(k, r);
-    }
+void lay_over(Window* w, const Rect& r) {
+    in_window_region(w, r, [&](const Rect& q) { lay_over_rect(w, q); });
 }
 
 // The resize margins belong to the window for input and layout, but only
@@ -556,7 +561,7 @@ void opaque_window(Window* w, const Rect& r) {
         for (i32 y = c.top; y < c.bottom; ++y)
             std::fill_n(frame_pixels() + size_t(y) * g_to.w + c.left, c.width(), back);
     }
-    if (w->overlays) lay_over(w, r);
+    if (w->overlays || has_layers(w)) lay_over(w, r);
 }
 
 // Beside a maximized window: each row goes on in the colour that the window ends with.
@@ -710,12 +715,10 @@ void compose(const Rect& dirty) {
                 compose_frame(later[i].w, later[i].frame, r);
                 continue;
             }
-            if (has_layers(later[i].w)) {
-                show_layers(later[i].w, r);
-                continue;
-            }
-            if (!visuals_alone(later[i].w)) blend_window(later[i].w, r);
-            if (later[i].w->overlays) lay_over(later[i].w, r);
+            Window* w = later[i].w;
+            const bool layers = has_layers(w);
+            if (!visuals_alone(w) && !(layers && see_through(w))) blend_window(w, r);
+            if (w->overlays || layers) lay_over(w, r);
         }
     if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
 }

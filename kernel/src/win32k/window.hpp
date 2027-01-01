@@ -155,7 +155,7 @@ struct Window {
     Window* prev() const;
     bool top_level() const;    // a child of the desktop
     Window* top();             // the top-level window this one is in
-    bool layer() const;        // a layered child with a bitmap, in a window that has none: it has its own picture
+    bool layer() const;        // a layered child with its own redirected picture
     // WS_EX_NOREDIRECTIONBITMAP, without a caption of ours: where nothing is drawn it is transparent, all zeros.
     bool no_bitmap() const { return (exstyle() & 0x200000) && (style() & WS_CAPTION) != WS_CAPTION; }
     Window* canvas();          // whose picture this one draws into: such a layer's, else the top-level window's
