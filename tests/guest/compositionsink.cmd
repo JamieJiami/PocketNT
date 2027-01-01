@@ -1,2 +1,2 @@
 @echo off
-C:\t\compositionsink.exe
+C:\t\compositionsink.exe --require-bounded-duplicates
