@@ -1,1 +1,2 @@
-pointerwindow.exe
+@echo off
+C:\t\pointerwindow.exe
