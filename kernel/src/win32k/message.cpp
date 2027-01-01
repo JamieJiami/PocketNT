@@ -955,6 +955,17 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i), r);
         }
         Msg delivered = q.input[i];
+        // An earlier non-removing peek may have resolved this event before
+        // a visual was detached, its target moved, or its window destroyed.
+        // Do not manufacture a frame for that now unavailable consumer.
+        if (delivered.composition_luid) {
+            CompositionInputHit current;
+            if (!composition_input_hit(window(delivered.hwnd),delivered.x,delivered.y,current) ||
+                current.hwnd!=delivered.hwnd || current.luid!=delivered.composition_luid) {
+                q.input.erase(q.input.begin()+static_cast<ptrdiff_t>(i));
+                continue;
+            }
+        }
         delivered.message = delivery_id(delivered.message, promote_thread || (to_client && delivered.composition_luid));
         if (!filter_ok(delivered, hwnd, lo, hi)) {
             ++i;
