@@ -128,12 +128,14 @@ struct Surface : pn::Object {
 };
 // The input sink has an identity of its own: duplicating a handle must
 // neither assign another LUID nor tie the LUID to the HWND's lifetime.
+struct Resource;
 struct InputSink : pn::Object {
     static constexpr char kKind[] = "composition input sink";
     InputSink(u64 w, u32 p) : pn::Object(pn::ObjType::Composition), hwnd(w), pid(p) { kind = kKind; }
     const u64 hwnd;  // full HWND including its generation; never a guest-supplied process pointer
     const u32 pid;
     const u64 luid = allocate_luid();
+    std::weak_ptr<Resource> visual;  // one live visual, even across channels; guarded by the user lock
 };
 
 struct Target : pn::Object {
@@ -151,6 +153,7 @@ struct Resource {
     };
     u32 type = 0;
     std::shared_ptr<pn::Object> object;  // the kernel object it stands for
+    std::shared_ptr<InputSink> input_sink;  // retained even if the original handle or resource ID is closed
     std::map<u32, i64> ints;
     std::map<u32, float> floats;
     std::map<u32, std::vector<u8>> buffers;
@@ -296,7 +299,7 @@ struct Channel : pn::Object {
         static std::atomic<u32> last{0};
         return u64{current_pid()} << 32 | ++last;
     }();
-    u32 run(u64 at, u64 end);
+    u32 run(u64 at, u64 end, NTSTATUS& status);
     void lead(Resource& r);
     bool draw();  // true: something in it moves
 };
@@ -488,7 +491,29 @@ void Channel::lead(Resource& r) {
 
 // Runs a batch of commands and tells how many there were. A command is its number, the resource it
 // is about, and arguments; most have one size.
-u32 Channel::run(u64 at, u64 end) {
+// Windows 11 26300: CoreIndependentInputSourceController::CreateForVisual
+// attaches an existing sink with command 22 {visual id, handle64}; Close
+// detaches it with a zero handle. Do not route input based on this alone.
+static NTSTATUS attach_input(const Resource::Ref& visual, u64 handle) {
+    if (!visual) return st::ACCESS_DENIED;
+    if (visual->type != kVisual && visual->type != kSprite) return st::INVALID_PARAMETER;
+    std::shared_ptr<InputSink> next;
+    if (handle) {
+        HandleEntry entry;
+        if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
+        next = as<InputSink>(entry.obj);
+        if (!next || entry.obj->type != pn::ObjType::Composition) return st::OBJECT_TYPE_MISMATCH;
+        if (!(entry.access & 1) || next->pid != static_cast<u32>(process().pid)) return st::ACCESS_DENIED;
+        if (auto other = next->visual.lock(); other && other != visual) return st::UNSUCCESSFUL;
+    }
+    if (visual->input_sink == next) return st::SUCCESS;
+    if (visual->input_sink) visual->input_sink->visual.reset();
+    visual->input_sink = next;
+    if (next) next->visual = visual;
+    return st::SUCCESS;
+}
+
+u32 Channel::run(u64 at, u64 end, NTSTATUS& status) {
     constexpr u8 kSize[24] = {24, 8, 16, 24, 8, 16, 24, 24, 12, 16, 12, 24, 16, 24, 16, 16, 16, 16, 16, 16, 20, 72, 16, 12};
     u32 n = 0;
     while (at + 8 <= end) {
@@ -508,7 +533,8 @@ u32 Channel::run(u64 at, u64 end) {
         if (more > end - at - size) break;
         ++n;
         if (!op) {  // one that is too large for the batch: {0, -, where it is:8, size}
-            n += run(*gp<u64>(at + 8), *gp<u64>(at + 8) + p[4]);
+            n += run(*gp<u64>(at + 8), *gp<u64>(at + 8) + p[4], status);
+            if (!nt_success(status)) break;
         } else if (op == 2 || op == 3) {
             auto r = std::make_shared<Resource>();
             r->type = known_type(p[op == 2 ? 2 : 4]);
@@ -525,6 +551,9 @@ u32 Channel::run(u64 at, u64 end) {
             std::erase(counted, get(id));
             std::erase_if(bindings, [r = get(id)](auto& b) { return b.one == r || b.other == r; });
             resources.erase(id);
+        } else if (op == 22 && g_config.build >= 26300) {
+            status = attach_input(get(id), *gp<u64>(at + 8));
+            if (!nt_success(status)) break;  // the failed command counts, but later commands are not executed
         } else if (auto r = get(id)) {
             const bool visual = r->type == kVisual || r->type == kSprite;
             switch (op) {
@@ -1239,10 +1268,11 @@ NTSYS(NtDCompositionProcessChannelBatchBuffer) {
     auto ch = object_as<Channel>(c.arg(0));
     if (!ch) return st::INVALID_HANDLE;
     std::lock_guard lk(ch->mu);
-    u32 n = ch->run(ch->batch, ch->batch + std::min<u64>(c.arg32(1), ch->size));
+    NTSTATUS status = st::SUCCESS;
+    u32 n = ch->run(ch->batch, ch->batch + std::min<u64>(c.arg32(1), ch->size), status);
     if (c.arg(2)) *gp<u32>(c.arg(2)) = n;
     if (c.arg(3)) *gp<u8>(c.arg(3)) = 0;
-    return st::SUCCESS;
+    return status;
 }
 
 // NtDCompositionCreateAndBindSharedSection(channel, resource, size, section handle* out): where

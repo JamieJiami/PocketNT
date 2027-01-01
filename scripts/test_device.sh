@@ -219,6 +219,7 @@ if command -v zig >/dev/null; then
     guest pointers -luser32
     guest pointermove -luser32
     [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
+    [ -n "${X86:-}" ] || guest compositionvisualsink -luser32  # native 26300 visual attachment batch
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32
     guest datagrams -lws2_32
