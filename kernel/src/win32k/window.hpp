@@ -242,6 +242,7 @@ struct Msg {
     bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
     u64 composition_luid = 0;  // only set by actual raw input at a committed visual sink
     float composition_transform[16]{};  // frame-time affine client-to-screen matrix
+    u64 pointer_counter = 0;  // actual receipt-time QPC of this queued mouse frame
 };
 
 struct Timer {
@@ -281,6 +282,7 @@ struct LlMouse {
     i32 to_x = 0, to_y = 0;        // what was said of it, and how far a mouse went
     i32 by[2] = {};
     bool relative = false;
+    u64 pointer_counter = 0;  // keep receipt time through a delayed low-level mouse hook
 };
 
 struct Queue {
