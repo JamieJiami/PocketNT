@@ -48,6 +48,7 @@ static void run(HANDLE listener, PSID self, PSID wrong, PSID group, PSID service
     SIZE_T room = sizeof(message);
     LARGE_INTEGER t = timeout();
     check(NtAlpcSendWaitReceivePort(listener, 0, nullptr, nullptr, message, &room, nullptr, &t) == 0, "FAIL receive");
+    check((reinterpret_cast<Message*>(message)->type & 0xfff) == 10, "FAIL receive type");
     HANDLE server;
     check(NtAlpcAcceptConnectPort(&server, listener, 0, nullptr, &attrs, nullptr, (Message*)message, nullptr, TRUE) == 0,
           "FAIL accept");
@@ -95,19 +96,21 @@ int main() {
     DWORD a=sizeof(system), b=sizeof(network), c=sizeof(everyone), d=sizeof(local);
     check(CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &a) && CreateWellKnownSid(WinNetworkServiceSid, nullptr, network, &b) &&
           CreateWellKnownSid(WinWorldSid, nullptr, everyone, &c) && CreateWellKnownSid(WinLocalServiceSid, nullptr, local, &d), "FAIL test SIDs");
-    WCHAR path[96];
-    wsprintfW(path, L"\\RPC Control\\pnt-peer-sid-%lu-%lu", GetCurrentProcessId(), GetTickCount());
-    RtlInitUnicodeString(&name, path);
-    OBJECT_ATTRIBUTES oa;
-    InitializeObjectAttributes(&oa,&name,0,nullptr,nullptr);
     attrs.qos.Length=sizeof(attrs.qos); attrs.qos.ImpersonationLevel=SecurityImpersonation; attrs.max_message=256;
-    HANDLE listener;
-    check(NtAlpcCreatePort(&listener, &oa, &attrs) == 0, "FAIL listener");
     PSID wrong = EqualSid(self, system) ? network : system;
     PSID service = EqualSid(self, local) ? network : local;
-    run(listener, self, wrong, everyone, service, true);
-    run(listener, self, wrong, everyone, service, false);
-    CloseHandle(listener);
+    for (int i = 0; i < 2; ++i) {
+        // Each case owns a listener: closing a client can leave an asynchronous LPC_PORT_CLOSED notification.
+        WCHAR path[96];
+        wsprintfW(path, L"\\RPC Control\\pnt-peer-sid-%lu-%lu-%d", GetCurrentProcessId(), GetTickCount(), i);
+        RtlInitUnicodeString(&name, path);
+        OBJECT_ATTRIBUTES oa;
+        InitializeObjectAttributes(&oa,&name,0,nullptr,nullptr);
+        HANDLE listener;
+        check(NtAlpcCreatePort(&listener, &oa, &attrs) == 0, "FAIL listener");
+        run(listener, self, wrong, everyone, service, i == 0);
+        CloseHandle(listener);
+    }
     line("PASS ALPC primary SID, mismatch, disconnect and peer close");
     return 0;
 }
