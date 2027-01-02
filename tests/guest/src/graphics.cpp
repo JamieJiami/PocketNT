@@ -293,7 +293,7 @@ struct Owner : IUnknown {  // of a tracker: it is told where that is
     }
 };
 
-static int compositor() {
+static int compositor(bool solid_mask = false) {
     HWND h = make("Windows.UI.Composition");
     struct Options { DWORD size, thread, apartment; };
     HMODULE base = LoadLibraryA("combase.dll");
@@ -396,6 +396,40 @@ static int compositor() {
         }
         return status == 1 ? "complete" : "not heard of";
     };
+    if (solid_mask) {
+        // Paint on blue with a mask whose RGB bytes differ but whose right two stripes have the same alpha.
+        void *mask_surface = nullptr, *masked = nullptr;
+        CK(call(graphics, 6, V2{40, 20}, 87 /*B8G8R8A8*/, 1 /*premultiplied*/, &mask_surface));
+        for (int i = 0; i < 40 * 20; ++i) {
+            const DWORD stripes[]{0, 0x80800000, 0xff00ff00, 0xff0000ff};
+            bits[i] = stripes[i % 40 / 10];
+        }
+        if (draw(mask_surface, {0, 0, 40, 20})) return 1;
+        place(sprite(colour({255,0,0,255}), all), 218, 70, 86);
+        CK(call(as(c, kCompositor2), 13, &masked));  // CreateMaskBrush
+        CK(call(masked, 7, as(picture(mask_surface, 1), kBrush)));  // Mask, Stretch=Fill
+        place(sprite(masked, all), 225, 80, 60);
+        HDC screen = GetDC(0);
+        POINT origin{225, 80};
+        ClientToScreen(h, &origin);
+        auto at = [&](int x) { return GetPixel(screen, origin.x + x, origin.y + 30); };
+        auto sample = [&](const char* name, Color2 tint) {
+            HRESULT hr = call(masked, 9, as(colour(tint), kBrush));  // Source
+            bool committed = SUCCEEDED(hr) && !strcmp(commit(), "complete");
+            const COLORREF half = at(22), solid = RGB(tint.r, tint.g, tint.b);
+            const BYTE channel = tint.r ? GetRValue(half) : GetGValue(half);
+            bool pass = committed && at(7) == RGB(0,0,255) && channel > 60 && channel < 205 &&
+                        GetBValue(half) > 60 && GetBValue(half) < 205 && (tint.r ? GetGValue(half) : GetRValue(half)) == 0 &&
+                        at(37) == solid && at(52) == solid && at(63) == RGB(0,0,255);
+            printf("%s: %s\n", name, pass ? "PASS" : "FAIL");
+            return pass;
+        };
+        bool ok = sample("red through coverage", {255,255,0,0});
+        ok &= sample("green through coverage", {255,0,255,0});
+        ReleaseDC(0, screen);
+        DestroyWindow(h);
+        return !ok;
+    }
     printf("  the commit is %s\n", commit());
     HDC screen = GetDC(0);  // it is over the window, not in it
     POINT o = {};
@@ -504,12 +538,14 @@ static int compositor() {
     return 0;
 }
 
-int main(int argc, char**) {
-    if (argc > 1) g_driver = D3D_DRIVER_TYPE_HARDWARE;
+int main(int argc, char** argv) {
+    const bool solid_mask = argc == 2 && !strcmp(argv[1], "--solid-mask");
+    if (argc > 1 && !solid_mask) g_driver = D3D_DRIVER_TYPE_HARDWARE;
     setvbuf(stdout, 0, _IONBF, 0);
     WNDCLASSA wc = {};
     wc.lpfnWndProc = DefWindowProcA;
     wc.lpszClassName = "graphics";
     RegisterClassA(&wc);
+    if (solid_mask) return compositor(true);
     return direct3d(DXGI_SWAP_EFFECT_DISCARD) || direct3d(DXGI_SWAP_EFFECT_FLIP_DISCARD) || direct3d(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) || direct2d() || composition() || compositor();
 }
