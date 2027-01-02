@@ -293,7 +293,7 @@ struct Owner : IUnknown {  // of a tracker: it is told where that is
     }
 };
 
-static int compositor() {
+static int compositor(bool matrix_expression = false) {
     HWND h = make("Windows.UI.Composition");
     struct Options { DWORD size, thread, apartment; };
     HMODULE base = LoadLibraryA("combase.dll");
@@ -396,6 +396,40 @@ static int compositor() {
         }
         return status == 1 ? "complete" : "not heard of";
     };
+    if (matrix_expression) {
+        // These two matrices do not commute: changing only the order moves a different pair of pixels.
+        struct M4 { float a[16]; };
+        const M4 translate{{1,0,0,0, 0,1,0,0, 0,0,1,0, 10,5,0,1}}, scale{{2,0,0,0, 0,2,0,0, 0,0,1,0, 0,0,0,1}};
+        place(sprite(colour({255,255,255,255}), all), 212, 75, 92);
+        void* v = place(sprite(colour({255,255,0,0}), all), 218, 85, 10);
+        void *set = nullptr, *expression = nullptr;
+        CK(call(c1, 18, &set));  // CreatePropertySet
+        CK(call(set, 8, (void*)Name(L"First"), translate));  // InsertMatrix4x4
+        CK(call(set, 8, (void*)Name(L"Second"), scale));
+        CK(call(c1, 14, (void*)Name(L"p.First * p.Second"), &expression));
+        CK(call(as(expression, kAnimation), 12, (void*)Name(L"p"), as(set, kObject)));
+        CK(call(as(v, kObject), 9, (void*)Name(L"TransformMatrix"), as(expression, kAnimation)));
+        HDC screen = GetDC(0);
+        POINT origin{218, 85};
+        ClientToScreen(h, &origin);
+        auto read = [&](int x, int y) { return GetPixel(screen, origin.x + x, origin.y + y); };
+        auto check = [&](const char* name, bool reversed) {
+            bool done = !strcmp(commit(), "complete");
+            const COLORREF red = RGB(255,0,0), white = RGB(255,255,255);
+            bool ok = done && read(2,2) == white && read(25,15) == red &&
+                      read(12,8) == (reversed ? red : white) && read(35,25) == (reversed ? white : red);
+            printf("%s: %s\n", name, ok ? "PASS" : "FAIL");
+            if (!ok) printf("  sampled pixels: %06lx %06lx %06lx %06lx\n", read(2,2), read(25,15), read(12,8), read(35,25));
+            return ok;
+        };
+        bool ok = check("translation then scale", false);
+        CK(call(set, 8, (void*)Name(L"First"), scale));
+        CK(call(set, 8, (void*)Name(L"Second"), translate));
+        ok &= check("scale then translation", true);
+        ReleaseDC(0, screen);
+        DestroyWindow(h);
+        return !ok;
+    }
     printf("  the commit is %s\n", commit());
     HDC screen = GetDC(0);  // it is over the window, not in it
     POINT o = {};
@@ -504,12 +538,14 @@ static int compositor() {
     return 0;
 }
 
-int main(int argc, char**) {
-    if (argc > 1) g_driver = D3D_DRIVER_TYPE_HARDWARE;
+int main(int argc, char** argv) {
+    const bool matrix_expression = argc == 2 && !strcmp(argv[1], "--matrix-expression");
+    if (argc > 1 && !matrix_expression) g_driver = D3D_DRIVER_TYPE_HARDWARE;
     setvbuf(stdout, 0, _IONBF, 0);
     WNDCLASSA wc = {};
     wc.lpfnWndProc = DefWindowProcA;
     wc.lpszClassName = "graphics";
     RegisterClassA(&wc);
+    if (matrix_expression) return compositor(true);
     return direct3d(DXGI_SWAP_EFFECT_DISCARD) || direct3d(DXGI_SWAP_EFFECT_FLIP_DISCARD) || direct3d(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) || direct2d() || composition() || compositor();
 }
