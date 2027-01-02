@@ -304,9 +304,9 @@ namespace op { enum : u32 {
     Vector = 4, Input = 9, Abs = 11, Negate, Add, Subtract, Multiply, Divide, Modulo, Min, Max, Clamp, Lerp = 24, Ceil = 41, Floor,
     Round, Root, Power, Square, If = 51, Equal = 53, Unequal, Less, AtMost, More, AtLeast, And, Or, Not, Vector2, Vector3, Vector4, Parts = 101 }; }
 
-// Up to four numbers. A truth is 1 or 0.
+// Scalars, vectors, or a row-major 4x4 transform. A truth is 1 or 0.
 struct Value {
-    float v[16]{};  // scalars, vectors, or a row-major 4x4 matrix
+    float v[16]{};
     u32 n = 1;
 };
 
