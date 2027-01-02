@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -71,6 +72,8 @@
 #include "../nt/nsi.hpp"
 #include "../nt/pad.hpp"
 #include "../nt/power.hpp"
+#include "../nt/token.hpp"
+#include "../spawn.hpp"
 #include "draw.hpp"
 #include "gpu.hpp"
 #include "window.hpp"
@@ -1344,6 +1347,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
 }
 
 pid_t run_program(const std::string& line, bool service = false);
+pid_t run_session_logon();
 
 // The program that has Android's audio (driver/sound), next to the kernel under its own name or the
 // one files need to be unpacked from an app. It runs while something plays or records.
@@ -1764,7 +1768,7 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
                 if (display().accounts == kAccountsReady) display().services = 3;
             } else if (display().accounts != kAccountsMaking && signalled(u"\\SAM_SERVICE_STARTED")) {
                 display().services = 3;
-                logon = run_program("r\t--no-console\t--system\tpntshell.exe\tlogon", true);
+                logon = run_session_logon();
                 run_program("r\t--no-console\t--system\tservices.exe", true);
                 // Our desktop asks for this service as it comes up, and sleeps for half a second if it does not run by then. It cannot start
                 // it in time itself: programs are held back until the automatic services run (nt/sync.cpp).
@@ -1867,6 +1871,121 @@ pid_t run_program(const std::string& line, bool service) {
     }
     execv("/proc/self/exe", argv.data());
     _exit(127);
+}
+
+// Winlogon normally calls LsaLogonUser from the interactive session. The
+// account helper used to make this call from Session 0, so LSASS created
+// an Interactive logon record for 0 while its corresponding user token
+// was in Session 1. Use the existing parent-to-child boot protocol to
+// start only this fixed helper with a Session 1 primary SYSTEM token.
+// No command-line/input option grants such a token to arbitrary programs.
+//
+// The direct fork stays under the same host's lifetime as the other
+// service processes. Receive the child's Ready/Exit records separately
+// from the composition loop; a slow initialization cannot stall the UI.
+namespace {
+bool logon_send(int fd, const void* data, size_t n) {
+    auto* p = static_cast<const char*>(data);
+    while (n) {
+        ssize_t k = ::send(fd, p, n, MSG_NOSIGNAL);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        p += k;
+        n -= static_cast<size_t>(k);
+    }
+    return true;
+}
+
+bool logon_read(int fd, void* data, size_t n, std::chrono::milliseconds timeout) {
+    using namespace std::chrono;
+    const auto end = steady_clock::now() + timeout;
+    auto* p = static_cast<char*>(data);
+    while (n) {
+        auto left = ceil<milliseconds>(end - steady_clock::now()).count();
+        if (left <= 0) return false;
+        pollfd poller{fd, POLLIN, 0};
+        int ready = ::poll(&poller, 1, static_cast<int>(left));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return false;
+        ssize_t k = ::read(fd, p, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        p += k;
+        n -= static_cast<size_t>(k);
+    }
+    return true;
+}
+}  // namespace
+
+pid_t run_session_logon() {
+    BootSpec spec;
+    spec.image = u"C:\\Windows\\System32\\pntshell.exe";
+    spec.cmdline = command_line({spec.image, u"logon"});
+    spec.cwd = u"C:\\Users\\user";
+    spec.child = true;
+    spec.token = system_token_state(1);
+    spec.console_windows = true; // the GUI helper needs no console
+    const std::string data = encode_spec(spec);
+
+    std::vector<std::string> args{"pocketnt"};
+    args.insert(args.end(), g_args.begin(), g_args.end());
+    args.emplace_back("--no-console");
+    args.emplace_back("--child");
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return -1;
+    const pid_t host = getpid();
+    const pid_t pid = fork();
+    if (pid < 0) {
+        ::close(sv[0]);
+        ::close(sv[1]);
+        return -1;
+    }
+    if (!pid) {
+        ::close(sv[0]);
+        if (sv[1] != kChildCtlFd) {
+            if (::dup2(sv[1], kChildCtlFd) != kChildCtlFd) _exit(127);
+            ::close(sv[1]);
+        } else if (fcntl(kChildCtlFd, F_SETFD, 0) < 0) {
+            _exit(127);
+        }
+        for (int s : {SIGCHLD, SIGPIPE}) signal(s, SIG_DFL);
+        int null = ::open("/dev/null", O_RDONLY);
+        if (null >= 0 && null != 0) {
+            dup2(null, 0);
+            ::close(null);
+        }
+        ::close(kLivenessFd);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != host) _exit(127);
+        execv("/proc/self/exe", argv.data());
+        _exit(127);
+    }
+    ::close(sv[1]);
+    std::thread([ctl=sv[0], pid, data] {
+        const auto len = static_cast<u32>(data.size());
+        ReadyMsg ready{};
+        const char resume = 0;
+        using namespace std::chrono;
+        if (!logon_send(ctl, &len, sizeof(len)) || !logon_send(ctl, data.data(), data.size()) ||
+            !logon_read(ctl, &ready, sizeof(ready), seconds(30)) ||
+            ready.magic != ReadyMsg{}.magic || ready.tid != static_cast<u64>(pid) * 8 + 4 ||
+            !logon_send(ctl, &resume, 1)) {
+            // Closing the control channel also refuses to resume an unready child.
+            PN_INFO("[logon] interactive session helper did not start");
+        } else {
+            PN_INFO("[logon] interactive session helper pid %d ready", pid);
+            ExitMsg done{};
+            if (logon_read(ctl, &done, sizeof(done), seconds(30)) && done.magic == ExitMsg{}.magic)
+                PN_INFO("[logon] interactive session helper finished %08x", done.status);
+            else
+                PN_INFO("[logon] interactive session helper exit not reported");
+        }
+        ::close(ctl);
+    }).detach();
+    return pid;
 }
 
 void take_line(const std::string& line, Client* from = nullptr) {
