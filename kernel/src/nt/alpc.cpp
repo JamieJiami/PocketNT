@@ -1538,7 +1538,13 @@ NTSYS(NtAlpcQueryInformation) {
     u32* ret = out_ptr<u32>(c.arg(4));
     NTSTATUS s = st::SUCCESS;
     std::shared_ptr<PortObject> po;
-    if (c.arg(0)) {
+    if (cls == 3 && c.arg(0)) {
+        HandleEntry e;
+        if (!handles().entry(c.arg(0), e)) return st::INVALID_HANDLE;
+        if (e.obj->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
+        if (!(e.access & 0x20000)) return st::ACCESS_DENIED;  // READ_CONTROL
+        po = std::static_pointer_cast<PortObject>(e.obj);
+    } else if (c.arg(0)) {
         po = port_of(c.arg(0), s);
         if (!po) return s;
     }

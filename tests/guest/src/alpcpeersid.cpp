@@ -56,6 +56,17 @@ static void run(HANDLE listener, PSID self, PSID wrong, PSID group, PSID service
     CloseHandle(thread);
     HANDLE targets[] = {listener, client, server};
     for (HANDLE h : targets) {
+        const DWORD masks[] = {0, 1, READ_CONTROL};
+        for (DWORD rights : masks) {
+            HANDLE copy;
+            check(DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &copy, rights, FALSE, 0),
+                  "FAIL restricted duplicate");
+            ULONG returned = 0x77777777;
+            const DWORD status = NtAlpcQueryInformation(copy, 3, self, GetLengthSid(self), &returned);
+            check(rights == READ_CONTROL ? status == 0 && returned == 0 :
+                  status == 0xc0000022 && returned == 0x77777777, "FAIL READ_CONTROL required");
+            CloseHandle(copy);
+        }
         check(match(h, self, GetLengthSid(self), 0), "FAIL primary user");
         check(match(h, self, 0, 0), "FAIL self-describing SID");
         check(match(h, wrong, GetLengthSid(wrong), 0xc00002a0), "FAIL different primary user");
