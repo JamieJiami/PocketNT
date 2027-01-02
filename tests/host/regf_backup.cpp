@@ -82,4 +82,3 @@ int main(){
     std::printf("TOTAL pass=%u fail=%u\n",pass,fail);
     return fail?1:0;
 }
-

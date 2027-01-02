@@ -47,4 +47,3 @@ inline bool backup_allocated_cells(const uint8_t* b,uint64_t size,std::vector<ui
     return bin==end;
 }
 } // namespace pn
-

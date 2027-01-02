@@ -315,4 +315,3 @@ private:
 };
 inline Output serialize(const Node& root,Compare cmp,u64 time) { return Writer(cmp,time).run(root); }
 } // namespace pnt_regf
-

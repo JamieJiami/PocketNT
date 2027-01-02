@@ -59,4 +59,3 @@ int wmain(int argc,wchar_t** argv){
     std::printf("TOTAL pass=%u fail=%u\n",passes,failures);
     return failures?1:0;
 }
-
