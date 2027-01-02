@@ -53,9 +53,9 @@ int main(){
     HWND w=CreateWindowW(c.lpszClassName,L"Pointer QPC",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
         30,30,280,170,nullptr,nullptr,c.hInstance,nullptr);
     if(!w)return 2;
-    using Enable=BOOL(WINAPI*)(BOOL);
+    using Enable=BOOL(WINAPI*)();
     auto enable=reinterpret_cast<Enable>(GetProcAddress(GetModuleHandleW(L"win32u.dll"),"NtUserEnableMouseInPointerForThread"));
-    if(!enable||!enable(TRUE))return 3;
+    if(!enable||!enable())return 3;
     SetForegroundWindow(w);
     POINT at{40,40};ClientToScreen(w,&at);
     if(!SetCursorPos(at.x,at.y)||WindowFromPoint(at)!=w)return 4;
@@ -72,6 +72,6 @@ int main(){
     printf("distinct events have ordered QPC values: %d\n",ordered);
     printf("repeat query preserves frame QPC: %d\n",stable);
     printf("single-frame history has identical QPC: %d\n",history);
-    enable(FALSE);DestroyWindow(w);
+    DestroyWindow(w);
     return sequence&&downs==3&&ups==3&&target_ok&&domain&&ordered&&stable&&history?0:5;
 }
