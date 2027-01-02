@@ -43,7 +43,8 @@ int main() {
     bool process = ProcessIdToSessionId(GetCurrentProcessId(), &session) && session == current.session &&
                    current.session != 0 && IsValidSid(current.sid()) &&
                    !IsWellKnownSid(current.sid(), WinLocalSystemSid);
-    bool user = process && logon && EqualSid(logon->Sid, current.sid());
+    bool user = process && logon && EqualSid(logon->Sid, current.sid()) &&
+                same_luid(logon->LogonId, current.stats.AuthenticationId);
     bool logon_session = user && logon->Session == current.session &&
         (logon->LogonType == Interactive || logon->LogonType == RemoteInteractive ||
          logon->LogonType == CachedInteractive);

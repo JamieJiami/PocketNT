@@ -25,6 +25,7 @@
 // Without one, input comes from the file or FIFO POCKETNT_INPUT, and the frame is also
 // written to the BMP file POCKETNT_SCREEN when it has changed.
 #include "host.hpp"
+#include "logon_handshake.hpp"
 
 #include "blend.hpp"
 
@@ -1763,12 +1764,16 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
         } else if (display().services == 2) {
             if (kill(lsass, 0) != 0) {  // it has made its databases (nt/accounts.cpp), or cannot run
                 ke::reap_dead();
-                if (display().accounts.exchange(0) != kAccountsMaking) display().accounts = kAccountsReady;
+                if (display().accounts.exchange(0) != kAccountsMaking) display().accounts = kAccountsFailed;
                 else lsass = run_program("r\t--no-console\t--system\tlsass.exe", true);
-                if (display().accounts == kAccountsReady) display().services = 3;
+                if (display().accounts == kAccountsFailed) display().services = 3;
             } else if (display().accounts != kAccountsMaking && signalled(u"\\SAM_SERVICE_STARTED")) {
                 display().services = 3;
                 logon = run_session_logon();
+                if (logon <= 0) {
+                    display().accounts = kAccountsFailed;
+                    PN_INFO("[logon] interactive session helper launch failed");
+                }
                 run_program("r\t--no-console\t--system\tservices.exe", true);
                 // Our desktop asks for this service as it comes up, and sleeps for half a second if it does not run by then. It cannot start
                 // it in time itself: programs are held back until the automatic services run (nt/sync.cpp).
@@ -1824,10 +1829,7 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
             scheduler = -1;
             display().scheduler = 3;
         }
-        if (logon > 0 && kill(logon, 0) != 0) {
-            logon = -1;
-            display().accounts = kAccountsReady;
-        }
+        if (logon > 0 && (display().accounts == kAccountsReady || display().accounts == kAccountsFailed)) logon = -1;
         if (display().theme == 1) {
             display().theme = 2;
             setenv("POCKETNT_THEME_LOADER", "1", 1);
@@ -1921,7 +1923,8 @@ pid_t run_session_logon() {
     BootSpec spec;
     spec.image = u"C:\\Windows\\System32\\pntshell.exe";
     spec.cmdline = command_line({spec.image, u"logon"});
-    spec.cwd = u"C:\\Users\\user";
+    spec.cwd = u"C:\\Windows\\System32";
+    spec.environment = interactive_logon_environment();
     spec.child = true;
     spec.token = system_token_state(1);
     spec.console_windows = true; // the GUI helper needs no console
@@ -1969,21 +1972,31 @@ pid_t run_session_logon() {
         ReadyMsg ready{};
         const char resume = 0;
         using namespace std::chrono;
-        if (!logon_send(ctl, &len, sizeof(len)) || !logon_send(ctl, data.data(), data.size()) ||
-            !logon_read(ctl, &ready, sizeof(ready), seconds(30)) ||
-            ready.magic != ReadyMsg{}.magic || ready.tid != static_cast<u64>(pid) * 8 + 4 ||
-            !logon_send(ctl, &resume, 1)) {
-            // Closing the control channel also refuses to resume an unready child.
+        const bool sent_spec = logon_send(ctl, &len, sizeof(len)) &&
+                               logon_send(ctl, data.data(), data.size());
+        const bool got_ready = sent_spec && logon_read(ctl, &ready, sizeof(ready), seconds(30));
+        const bool resumed = accepts_logon_ready(got_ready, ready.magic == ReadyMsg{}.magic,
+                                                 ready.tid, static_cast<u64>(pid) * 8 + 4) &&
+                             logon_send(ctl, &resume, 1);
+        ExitMsg done{};
+        bool got_exit = false;
+        if (!resumed) {
+            // Closing the control channel refuses to resume an unready child.
             PN_INFO("[logon] interactive session helper did not start");
         } else {
             PN_INFO("[logon] interactive session helper pid %d ready", pid);
-            ExitMsg done{};
-            if (logon_read(ctl, &done, sizeof(done), seconds(30)) && done.magic == ExitMsg{}.magic)
+            got_exit = logon_read(ctl, &done, sizeof(done), seconds(30));
+            if (got_exit && done.magic == ExitMsg{}.magic)
                 PN_INFO("[logon] interactive session helper finished %08x", done.status);
             else
                 PN_INFO("[logon] interactive session helper exit not reported");
         }
         ::close(ctl);
+        const auto outcome = logon_outcome(resumed, got_exit, done.magic == ExitMsg{}.magic, done.status);
+        // Do not claim logon success merely because the helper exited. Missing,
+        // rejected, timed-out and nonzero outcomes finish the wait as failed.
+        display().accounts = outcome == InteractiveLogonOutcome::succeeded ? kAccountsReady : kAccountsFailed;
+        display().ev.notify_all();
     }).detach();
     return pid;
 }
