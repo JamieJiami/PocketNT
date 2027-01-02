@@ -31,7 +31,7 @@ if [ ${#names[@]} -eq 0 ]; then
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
         [[ $n == imagecow && -z "${X86:-}" ]] && continue  # PE32 image data
-        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere ) ]] && continue  # these know 64-bit processors, structures and DLLs only
+        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere || $n == compositionsink ) ]] && continue  # these know 64-bit processors, structures and DLLs only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -261,6 +261,7 @@ if command -v zig >/dev/null; then
     guest beside
     guest addresses
     guest pieces
+    [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
     guest unanswered -lrpcrt4
     guest pointers -luser32
     guest pointermove -luser32
