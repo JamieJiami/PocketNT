@@ -20,6 +20,7 @@ const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Event", "Mutant", "Semaphore", "Timer",
                                   "Section", "Key", "Process", "Thread", "Token", "IoCompletion", "KeyedEvent",
                                   "TpWorkerFactory", "Job", "ALPC Port", "WaitCompletionPacket", "DxgkSharedResource", "Driver", "DebugObject", "Other", "Composition"};
+    static_assert(sizeof(names) / sizeof(names[0]) == kObjTypes, "object type names and handle counters must cover the same types");
     return names[static_cast<int>(t)];
 }
 

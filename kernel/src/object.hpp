@@ -15,9 +15,9 @@ namespace pn {
 
 enum class ObjType : u8 {
     File, Directory, SymbolicLink, Event, Mutant, Semaphore, Timer, Section, Key, Process, Thread,
-    Token, IoCompletion, KeyedEvent, WorkerFactory, Job, Port, WaitCompletionPacket, Graphics, Driver, DebugObject, Other, Composition
+    Token, IoCompletion, KeyedEvent, WorkerFactory, Job, Port, WaitCompletionPacket, Graphics, Driver, DebugObject, Other, Composition, Count
 };
-constexpr size_t kObjTypes = static_cast<size_t>(ObjType::Other) + 1;
+constexpr size_t kObjTypes = static_cast<size_t>(ObjType::Count);
 const char* type_name(ObjType t);
 u64 allocate_luid();  // same allocator as NtAllocateLocallyUniqueId
 
