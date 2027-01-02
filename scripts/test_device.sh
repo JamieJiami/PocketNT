@@ -222,7 +222,7 @@ if command -v zig >/dev/null; then
     guest serviceorder -ladvapi32 -municode
     guest clients -lole32 -luser32 -luuid
     guest clientgone -lrpcrt4 -lntdll
-    guest alpcpeersid -ladvapi32 -luser32 -lntdll
+    guest alpcpeersid -ladvapi32 -lntdll
     guest canceled -lntdll
     guest fulltables -luser32
     guest canceledcalls -lrpcrt4 -luser32

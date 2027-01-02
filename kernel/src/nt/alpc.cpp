@@ -1564,10 +1564,12 @@ NTSYS(NtAlpcQueryInformation) {
             if (!po || !info) return st::INVALID_PARAMETER;
             if (ret) {
                 if (!AddressSpace::get().writable(c.arg(4), sizeof(*ret))) return st::ACCESS_VIOLATION;
-                *ret = 0;
+                const u32 zero = 0;
+                std::memcpy(ret, &zero, sizeof(zero));  // ReturnLength may itself be unaligned.
             }
             // The SID is self-describing; Windows does not use the Length argument for this class.
             if (!AddressSpace::get().readable(info, 8)) return st::ACCESS_VIOLATION;
+            if (info & 3) return st::DATATYPE_MISALIGNMENT;
             u8 header[8];
             std::memcpy(header, gp<void>(info), sizeof(header));
             if (header[0] != 1 || header[1] > 15) return 0xC0000078;  // STATUS_INVALID_SID
@@ -1583,10 +1585,12 @@ NTSYS(NtAlpcQueryInformation) {
                 if (!p) return st::NOT_SUPPORTED;
                 const Port* peer = p->kind == Port::Connection ? p : p->peer;
                 if (!peer || !peer->cell) return st2::PORT_DISCONNECTED;
-                if (p->kind != Port::Connection && !p->paired_owner) return st::NOT_SUPPORTED;
+                if (p->kind != Port::Connection &&
+                    (!p->paired_owner || !peer->paired_owner || peer->peer != p || peer->connection != p->connection ||
+                     peer->kind != (p->kind == Port::Client ? Port::Server : Port::Client))) return st::NOT_SUPPORTED;
                 account = peer->owner_account;
             }
-            if (account < 0) return st::NOT_SUPPORTED;
+            if (account < 0 || account > static_cast<i32>(Account::Anonymous)) return st::NOT_SUPPORTED;
             alignas(u32) u8 sid[32];
             const u32 size = write_account_sid(reinterpret_cast<u64>(sid), static_cast<Account>(account));
             return size == bytes && !std::memcmp(sid, caller, size) ? st::SUCCESS : 0xC00002A0;  // STATUS_SERVER_SID_MISMATCH
